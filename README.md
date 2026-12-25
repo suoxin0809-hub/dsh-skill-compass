@@ -38,9 +38,16 @@ dsh plugin add /absolute/path/to/dsh-skill-compass
 
 ### 环境要求
 
-- DSH `^0.3.0-rc.4`（Web 或 Desktop 界面）。
+- DSH（Web 或 Desktop 界面；不锁定 DSH 版本范围，当前 DSH 0.3.x 已验证，旧版与未来版本的 API 差异由运行时适配层处理）。
 - 自动翻译首次使用需访问 `edge.microsoft.com` / `translate.googleapis.com`；若宿主提供 `translator` 服务会优先使用它。
 - 不依赖第三方 npm 包，无构建步骤，安装即用。
+
+## 版本与运行时兼容
+
+- **DSH 往期与未来版本**：`package.json` 不设置 `engines.dsh` 上下限，不阻止在旧版或未来 DSH 上安装。核心依赖只有 Web HTTP 服务；`skills`、`agents`、`workingDirectory`、`translator` 全部按可选能力探测，缺失时自动降级：旧版注册表只有 `list()` 没有 `snapshot()` 也能过滤；完全没有技能服务时直接从用户技能目录读取；Web 服务注册签名不同或只暴露 Node `server` 时自动尝试后备路由；旧版/未来客户端缺少插槽 API 时安全跳过界面注册而不使宿主崩溃。
+- **Host 运行时**：面向 Node.js `>=16`（DSH 自带运行时；无第三方依赖）。不依赖全局 `fetch`、`AbortSignal.timeout()` 或 `AbortSignal.any()`，这些能力缺失时自动使用 `node:http(s)` 与 `AbortController` 兼容实现。
+- **前端运行时**：仅使用 ES2018 语法和 React 16.8+ 的长期稳定 hooks；面向 Chromium/Edge 84+、Firefox 78+、Safari 14.1+。`color-mix()` 等现代 CSS 之前均提供纯色/普通阴影回退，`ResizeObserver` 按能力探测。覆盖绝大多数仍在支持的桌面浏览器与 Electron WebView（远超 75% 的常用设备）。
+- **已验证方式**：当前 DSH 0.3.0-rc.4 真实界面验证；另通过模拟旧版 `list()`-only 技能服务、缺少 `agents`/`workingDirectory`/`logger` 的宿主、无 `fetch` 的 Node 环境和旧版 HTTP 服务器事件模型回归。
 
 ## 使用
 
@@ -86,6 +93,7 @@ dsh plugin add /absolute/path/to/dsh-skill-compass
 | `index.js` | Host 插件：技能过滤、动态分组、本地化、翻译缓存、HTTP API |
 | `catalog-engine.js` | 自动摘要、frontmatter 读取、来源分组与主题分类 |
 | `translation.js` | 分批翻译、占位符保护、Microsoft/Google 匿名端点与缓存 |
+| `runtime-compat.js` | Node 16+ 兼容：超时/取消信号组合、无全局 fetch 时的 HTTP(S) JSON 请求 |
 | `ui-i18n.js` | 中英文界面基础文案与语言工具 |
 | `client.js` | 浏览器端 React 面板（不使用 Harness Client 私有模块） |
 

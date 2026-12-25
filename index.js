@@ -10,11 +10,14 @@ import {
   SECTION_DEFS, classifySection, deriveBundle, humanizeIdentifier, parseSkillFrontmatter,
   sectionDefinition, slugHash, summarizeSkill,
 } from './catalog-engine.js'
+import { createTimeoutSignal } from './runtime-compat.js'
 import { UI_EN, UI_ZH, isEnglish, isMostlyChinese, isMostlyEnglish, isZhHans, normalizeLocaleTag } from './ui-i18n.js'
 import { TranslationCache, translateRaw } from './translation.js'
 
 export const name = 'skill-compass'
-export const inject = ['skills', 'webServer', 'agents', 'workingDirectory']
+// Only the HTTP host is a hard dependency for the Web panel. Skills, Agents,
+// working directories and the translator are resolved optionally at runtime.
+export const inject = ['webServer']
 export { summarizeSkill }
 
 const BASE = '/skill-compass'
@@ -24,6 +27,38 @@ const REGISTRY_PATCH = Symbol.for('dsh.skill-switchboard.registry-patch')
 
 function errorText(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function getService(ctx, name) {
+  try {
+    if (typeof ctx.get === 'function') {
+      const service = ctx.get(name)
+      if (service !== undefined && service !== null) return service
+    }
+  } catch {
+    // Older Cordis hosts may not expose ctx.get(); fall back to direct access.
+  }
+  try {
+    return ctx[name]
+  } catch {
+    return undefined
+  }
+}
+
+function warn(ctx, message) {
+  try {
+    const logger = getService(ctx, 'logger')
+    if (logger && typeof logger.warn === 'function') logger.warn(message)
+    else if (typeof console !== 'undefined' && typeof console.warn === 'function') console.warn(message)
+  } catch {
+    // Logging must never break a request.
+  }
+}
+
+function normalizeSkillArray(value) {
+  if (Array.isArray(value)) return value
+  if (value && Array.isArray(value.skills)) return value.skills
+  return []
 }
 
 function httpError(status, message) {
@@ -94,7 +129,7 @@ function parseUserSkillDirectory(directory, source) {
   return output
 }
 
-/** Install an instance-level filter on the shared skill registry. */
+/** Install an instance-level filter on the shared skill registry (snapshot/list/get shapes). */
 function installRegistryFilter(registry, isDisabled) {
   const previous = registry[REGISTRY_PATCH]
   if (previous && typeof previous.dispose === 'function') previous.dispose()
@@ -106,39 +141,48 @@ function installRegistryFilter(registry, isDisabled) {
   }
   let disposed = false
 
-  const list = async function skillSwitchboardList(options = {}) {
-    const snapshot = await original.snapshot.call(registry, options)
-    return snapshot.skills.filter(skill => !isDisabled(skill.name))
-  }
-  const snapshot = async function skillSwitchboardSnapshot(options = {}) {
+  const hasList = typeof original.list === 'function'
+  const hasSnapshot = typeof original.snapshot === 'function'
+  const hasGet = typeof original.get === 'function'
+
+  const list = hasList ? async function skillSwitchboardList(options = {}) {
+    const current = await original.list.call(registry, options)
+    if (Array.isArray(current)) return current.filter(skill => !isDisabled(skill.name))
+    if (current && Array.isArray(current.skills)) {
+      return { ...current, skills: current.skills.filter(skill => !isDisabled(skill.name)) }
+    }
+    return current
+  } : undefined
+  const snapshot = hasSnapshot ? async function skillSwitchboardSnapshot(options = {}) {
     const current = await original.snapshot.call(registry, options)
+    if (Array.isArray(current)) return current.filter(skill => !isDisabled(skill.name))
     return {
       ...current,
-      skills: current.skills.filter(skill => !isDisabled(skill.name)),
+      skills: normalizeSkillArray(current).filter(skill => !isDisabled(skill.name)),
     }
-  }
-  const get = async function skillSwitchboardGet(skillName, options = {}) {
+  } : undefined
+  const get = hasGet ? async function skillSwitchboardGet(skillName, options = {}) {
     if (isDisabled(skillName)) return undefined
     const definition = await original.get.call(registry, skillName, options)
     if (definition === undefined) return undefined
     return isDisabled(skillName) ? undefined : definition
-  }
+  } : undefined
 
   const patch = {
     original,
     dispose() {
       if (disposed) return
       disposed = true
-      if (registry.list === list) registry.list = original.list
-      if (registry.snapshot === snapshot) registry.snapshot = original.snapshot
-      if (registry.get === get) registry.get = original.get
+      if (hasList && registry.list === list) registry.list = original.list
+      if (hasSnapshot && registry.snapshot === snapshot) registry.snapshot = original.snapshot
+      if (hasGet && registry.get === get) registry.get = original.get
       if (registry[REGISTRY_PATCH] === patch) delete registry[REGISTRY_PATCH]
     },
   }
 
-  registry.list = list
-  registry.snapshot = snapshot
-  registry.get = get
+  if (hasList) registry.list = list
+  if (hasSnapshot) registry.snapshot = snapshot
+  if (hasGet) registry.get = get
   registry[REGISTRY_PATCH] = patch
   return patch
 }
@@ -270,15 +314,63 @@ export function apply(ctx) {
       updatedAt = typeof stored.updatedAt === 'string' ? stored.updatedAt : null
     }
   } catch (error) {
-    if (error?.code !== 'ENOENT') ctx.logger.warn(`skill-switchboard: ignoring unreadable state file: ${errorText(error)}`)
+    if (error?.code !== 'ENOENT') warn(ctx, `skill-compass: ignoring unreadable state file: ${errorText(error)}`)
   }
 
-  const registry = ctx.skills
-  const patch = installRegistryFilter(registry, skillName => disabled.has(skillName))
-  ctx.effect(() => () => patch.dispose(), 'skill-switchboard registry filter')
+  let activeRegistry = null
+  let activePatch = null
+  const ensureRegistryFilter = (candidate) => {
+    let registry = candidate
+    if (!registry || typeof registry !== 'object') registry = getService(ctx, 'skills')
+    if (!registry || typeof registry !== 'object') return null
+    if (registry === activeRegistry && activePatch) return activePatch
+    if (activePatch) activePatch.dispose()
+    activeRegistry = registry
+    activePatch = installRegistryFilter(registry, skillName => disabled.has(skillName))
+    return activePatch
+  }
 
-  const rawSnapshot = options => patch.original.snapshot.call(registry, options)
-  const rawGet = (skillName, options) => patch.original.get.call(registry, skillName, options)
+  ensureRegistryFilter()
+  try {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => {
+        if (activePatch) activePatch.dispose()
+        activePatch = null
+        activeRegistry = null
+      }, 'skill-compass registry filter')
+    }
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['skills'], scope => {
+        ensureRegistryFilter(scope.skills || getService(scope, 'skills') || getService(ctx, 'skills'))
+      })
+    }
+  } catch {
+    // A host without Cordis scoped injection still gets the active registry above.
+  }
+
+  const rawSkillList = async (options) => {
+    const patch = ensureRegistryFilter()
+    const registry = activeRegistry
+    if (!patch || !registry) return []
+    if (typeof patch.original.snapshot === 'function') {
+      return normalizeSkillArray(await patch.original.snapshot.call(registry, options))
+    }
+    if (typeof patch.original.list === 'function') {
+      return normalizeSkillArray(await patch.original.list.call(registry, options))
+    }
+    return []
+  }
+
+  const rawGet = async (skillName, options) => {
+    const patch = ensureRegistryFilter()
+    const registry = activeRegistry
+    if (!patch || !registry) return undefined
+    if (typeof patch.original.get === 'function') {
+      return patch.original.get.call(registry, skillName, options)
+    }
+    const candidates = await rawSkillList(options)
+    return candidates.find(candidate => candidate && candidate.name === skillName)
+  }
 
   const persist = async () => {
     await mkdir(path.dirname(stateFile), { recursive: true })
@@ -311,16 +403,20 @@ export function apply(ctx) {
   const collectCandidates = async (signal) => {
     const merged = new Map()
     let defaultDirectory = process.cwd()
+    const workingDirectory = getService(ctx, 'workingDirectory')
     try {
-      defaultDirectory = ctx.workingDirectory.defaultDirectory || defaultDirectory
+      if (workingDirectory && typeof workingDirectory.defaultDirectory === 'string') {
+        defaultDirectory = workingDirectory.defaultDirectory
+      }
     } catch {
       // Keep the process working directory as a conservative fallback.
     }
 
     const add = async (lookup) => {
       try {
-        const snapshot = await rawSnapshot({ ...lookup, signal })
-        for (const summary of snapshot.skills) {
+        const skills = await rawSkillList({ ...lookup, signal })
+        for (const summary of skills) {
+          if (!summary || typeof summary.name !== 'string') continue
           merged.set(summary.name, {
             summary,
             lookup: { ...lookup },
@@ -328,34 +424,42 @@ export function apply(ctx) {
         }
       } catch (error) {
         if (signal?.aborted) throw error
-        ctx.logger.warn(`skill-switchboard: skill lookup skipped: ${errorText(error)}`)
+        warn(ctx, `skill-compass: skill lookup skipped: ${errorText(error)}`)
       }
     }
 
     await add({ cwd: defaultDirectory })
 
     let agents = []
+    const agentsService = getService(ctx, 'agents')
     try {
-      agents = ctx.agents.list()
+      if (agentsService && typeof agentsService.list === 'function') {
+        const listed = agentsService.list()
+        agents = Array.isArray(listed) ? listed : []
+      }
     } catch {
       // No active Agent; the filesystem fallback below still lists user skills.
     }
     for (const agent of agents) {
       try {
-        const host = ctx.workingDirectory.host(agent.session)
+        const host = workingDirectory && typeof workingDirectory.host === 'function'
+          ? workingDirectory.host(agent.session)
+          : undefined
         if (host !== undefined) {
           await add({ cwd: host.cwd, host: host.id, scope: agent })
         } else {
-          let cwd
+          let cwd = defaultDirectory
           try {
-            cwd = ctx.workingDirectory.get(agent.session) || defaultDirectory
+            if (workingDirectory && typeof workingDirectory.get === 'function') {
+              cwd = workingDirectory.get(agent.session) || defaultDirectory
+            }
           } catch {
             cwd = defaultDirectory
           }
           await add({ cwd, scope: agent })
         }
       } catch (error) {
-        ctx.logger.warn(`skill-switchboard: could not inspect an Agent's skills: ${errorText(error)}`)
+        warn(ctx, `skill-compass: could not inspect an Agent's skills: ${errorText(error)}`)
       }
     }
 
@@ -388,7 +492,7 @@ export function apply(ctx) {
           definition = await rawGet(entry.summary.name, entry.lookup)
         }
       } catch (error) {
-        ctx.logger.warn(`skill-switchboard: could not load "${entry.summary.name}": ${errorText(error)}`)
+        warn(ctx, `skill-compass: could not load "${entry.summary.name}": ${errorText(error)}`)
       }
       const content = definition?.content ?? entry.content ?? ''
       const extracted = summarizeSkill({ content })
@@ -457,7 +561,7 @@ export function apply(ctx) {
   }
 
   const translationMaxChars = () => {
-    const translator = ctx.get?.('translator')
+    const translator = getService(ctx, 'translator')
     const configured = Number(translator?.maxTextChars || 0)
     return configured > 0 ? Math.min(configured, 3800) : 3200
   }
@@ -529,7 +633,7 @@ export function apply(ctx) {
         translationMaxChars(),
       )
       if (translationResult.failed > 0) {
-        ctx.logger.warn(`skill-switchboard: ${translationResult.failed} translation segment(s) failed for locale ${locale}; original text kept`)
+        warn(ctx, `skill-compass: ${translationResult.failed} translation segment(s) failed for locale ${locale}; original text kept`)
       }
     }
     const tr = text => (text && translationResult.map.get(text)) || text
@@ -634,7 +738,7 @@ export function apply(ctx) {
     }
     if (typeof enabled !== 'boolean') throw httpError(400, 'enabled must be a boolean')
 
-    const candidates = await collectCandidates(AbortSignal.timeout(20000))
+    const candidates = await collectCandidates(createTimeoutSignal(20000))
     if (!candidates.has(skillName)) throw httpError(404, `Unknown skill: ${skillName}`)
 
     const previous = new Set(disabled)
@@ -665,7 +769,7 @@ export function apply(ctx) {
     if (typeof groupId !== 'string' || !/^g-[0-9a-f]{8}$/.test(groupId)) throw httpError(400, 'Invalid skill group')
     if (typeof enabled !== 'boolean') throw httpError(400, 'enabled must be a boolean')
 
-    const model = await buildBaseModel(AbortSignal.timeout(20000))
+    const model = await buildBaseModel(createTimeoutSignal(20000))
     const group = model.groups.find(item => item.id === groupId)
     if (!group) throw httpError(404, `Unknown skill group: ${groupId}`)
     const names = group.members.map(member => member.name)
@@ -697,10 +801,7 @@ export function apply(ctx) {
     }
   })
 
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'prefix',
-    path: BASE,
-    async handler(req, res) {
+  const routeHandler = async (req, res) => {
       const url = new URL(req.url || '/', 'http://skill-switchboard.local')
       const targetLocale = normalizeLocaleTag(url.searchParams.get('lang') || 'en')
       let rest
@@ -712,7 +813,7 @@ export function apply(ctx) {
 
       if (rest === '/api/state' && (req.method === 'GET' || req.method === 'HEAD')) {
         try {
-          const signal = AbortSignal.timeout(60000)
+          const signal = createTimeoutSignal(60000)
           const model = await buildBaseModel(signal)
           const body = await localizeCatalog(model, targetLocale, signal)
           if (req.method === 'HEAD') {
@@ -721,21 +822,21 @@ export function apply(ctx) {
           }
           return sendJson(res, 200, body)
         } catch (error) {
-          ctx.logger.warn(`skill-switchboard: state request failed: ${errorText(error)}`)
+          warn(ctx, `skill-compass: state request failed: ${errorText(error)}`)
           return sendJson(res, 500, { ok: false, error: errorText(error) })
         }
       }
 
       if (rest === '/api/ui' && (req.method === 'GET' || req.method === 'HEAD')) {
         try {
-          const body = await translateUi(targetLocale, AbortSignal.timeout(45000))
+          const body = await translateUi(targetLocale, createTimeoutSignal(45000))
           if (req.method === 'HEAD') {
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
             return res.end()
           }
           return sendJson(res, 200, body)
         } catch (error) {
-          ctx.logger.warn(`skill-switchboard: UI translation failed: ${errorText(error)}`)
+          warn(ctx, `skill-compass: UI translation failed: ${errorText(error)}`)
           return sendJson(res, 200, { ok: true, locale: targetLocale, ui: isZhHans(targetLocale) ? UI_ZH : UI_EN, partial: true })
         }
       }
@@ -748,7 +849,7 @@ export function apply(ctx) {
           return sendJson(res, 200, result)
         } catch (error) {
           const status = typeof error?.status === 'number' ? error.status : 500
-          if (status >= 500) ctx.logger.warn(`skill-switchboard: toggle failed: ${errorText(error)}`)
+          if (status >= 500) warn(ctx, `skill-compass: toggle failed: ${errorText(error)}`)
           return sendJson(res, status, { ok: false, error: errorText(error) })
         }
       }
@@ -761,12 +862,50 @@ export function apply(ctx) {
           return sendJson(res, 200, result)
         } catch (error) {
           const status = typeof error?.status === 'number' ? error.status : 500
-          if (status >= 500) ctx.logger.warn(`skill-switchboard: group toggle failed: ${errorText(error)}`)
+          if (status >= 500) warn(ctx, `skill-compass: group toggle failed: ${errorText(error)}`)
           return sendJson(res, status, { ok: false, error: errorText(error) })
         }
       }
 
       return sendJson(res, 404, { ok: false, error: 'Not found' })
-    },
-  }), 'skill-switchboard HTTP routes')
+  }
+
+  const registerRoutes = () => {
+    const webServer = getService(ctx, 'webServer')
+    if (webServer && typeof webServer.register === 'function') {
+      try {
+        return webServer.register({ kind: 'prefix', path: BASE, handler: routeHandler })
+      } catch (primaryError) {
+        try {
+          return webServer.register(BASE, routeHandler)
+        } catch (legacyError) {
+          warn(ctx, `skill-compass: webServer.register shape unsupported: ${errorText(primaryError)} / ${errorText(legacyError)}`)
+        }
+      }
+    }
+    const server = getService(ctx, 'server') || getService(ctx, 'httpServer')
+    if (server && typeof server.on === 'function') {
+      const listener = (req, res) => {
+        try {
+          const pathname = new URL(req.url || '/', 'http://localhost').pathname
+          if (pathname === BASE || pathname.startsWith(`${BASE}/`)) {
+            void routeHandler(req, res)
+            return true
+          }
+        } catch {
+          // Ignore malformed URLs and leave them to the host server.
+        }
+        return false
+      }
+      server.on('request', listener)
+      return () => {
+        if (typeof server.removeListener === 'function') server.removeListener('request', listener)
+      }
+    }
+    warn(ctx, 'skill-compass: no compatible HTTP server service found; the panel routes are unavailable')
+    return () => {}
+  }
+
+  if (typeof ctx.effect === 'function') ctx.effect(() => registerRoutes(), 'skill-compass HTTP routes')
+  else registerRoutes()
 }

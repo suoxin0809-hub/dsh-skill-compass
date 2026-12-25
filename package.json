@@ -27,6 +27,7 @@
     "client.js",
     "catalog-engine.js",
     "translation.js",
+    "runtime-compat.js",
     "ui-i18n.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -39,7 +40,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "node": ">=16"
   },
   "keywords": [
     "deepseek-harness",

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { combineSignals, createTimeoutSignal, requestJson } from './runtime-compat.js'
 
 const CACHE_VERSION = 1
 const CACHE_LIMIT = 16000
@@ -17,33 +18,17 @@ function providerLanguage(tag, provider) {
   return tag
 }
 
-function combineSignals(signal) {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-  return signal ? AbortSignal.any([signal, timeout]) : timeout
-}
-
-async function fetchJson(url, init, signal) {
-  const response = await fetch(url, { ...init, redirect: 'error', credentials: 'omit', signal: combineSignals(signal) })
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
-    throw new Error(`translation endpoint returned HTTP ${response.status}`)
-  }
-  const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.byteLength > 1024 * 1024) throw new Error('translation response too large')
-  return JSON.parse(buffer.toString('utf8'))
-}
-
 async function directBing(text, targetLanguage, sourceLanguage, signal) {
   const url = new URL(BING_ENDPOINT)
   const source = providerLanguage(sourceLanguage || 'auto', 'bing')
   if (source !== 'auto') url.searchParams.set('from', source)
   url.searchParams.set('to', providerLanguage(targetLanguage, 'bing'))
   url.searchParams.set('isEnterpriseClient', 'false')
-  const payload = await fetchJson(url, {
+  const payload = await requestJson(url, {
     method: 'POST',
     body: JSON.stringify([text]),
     headers: { 'content-type': 'application/json' },
-  }, signal)
+  }, combineSignals([signal, createTimeoutSignal(REQUEST_TIMEOUT_MS)]))
   const translated = payload?.[0]?.translations?.[0]?.text
   if (typeof translated !== 'string') throw new Error('bing returned an invalid translation')
   return translated
@@ -58,11 +43,11 @@ async function directGoogle(text, targetLanguage, sourceLanguage, signal) {
     dt: 't',
     q: text,
   })
-  const payload = await fetchJson(url, {
+  const payload = await requestJson(url, {
     method: 'POST',
     body: form.toString(),
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-  }, signal)
+  }, combineSignals([signal, createTimeoutSignal(REQUEST_TIMEOUT_MS)]))
   if (!Array.isArray(payload) || !Array.isArray(payload[0])) throw new Error('google returned an invalid translation')
   return payload[0].map(segment => Array.isArray(segment) && typeof segment[0] === 'string' ? segment[0] : '').join('')
 }
@@ -74,7 +59,7 @@ export async function translateRaw(ctx, text, targetLanguage, signal, sourceLang
     for (const provider of ['bing', 'google']) {
       try {
         const spec = translator.resolve({ text, targetLanguage, sourceLanguage, provider })
-        const output = await translator.translate(spec, combineSignals(signal))
+        const output = await translator.translate(spec, combineSignals([signal, createTimeoutSignal(REQUEST_TIMEOUT_MS)]))
         if (typeof output === 'string' && output.length > 0) return output
       } catch {
         // Service and direct protocols are tried independently; cancellation still rejects the outer promise.
@@ -186,7 +171,9 @@ export class TranslationCache {
   async save() {
     if (!this.dirty) return
     this.dirty = false
-    const payload = { version: CACHE_VERSION, updatedAt: new Date().toISOString(), entries: Object.fromEntries(this.entries) }
+    const entries = {}
+    for (const [key, value] of this.entries) entries[key] = value
+    const payload = { version: CACHE_VERSION, updatedAt: new Date().toISOString(), entries }
     this.writeQueue = this.writeQueue.catch(() => {}).then(async () => {
       await mkdir(path.dirname(this.file), { recursive: true })
       const temporary = `${this.file}.${process.pid}.${Date.now()}.tmp`

@@ -762,16 +762,44 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
-      ctx.slots.inject('sidebar.panellist', () =>
-        ctx.slots.register({
-          name: 'sidebar.panellist',
-          id: PANEL_ID,
-          order: 4,
-          label: () => getNavLabel(),
-        }, PanelIcon))
-
-      ctx.slots.inject('main', () =>
-        ctx.slots.register({ name: 'main', key: PANEL_ID }, SkillPanel))
+      const slots = ctx && ctx.slots
+      if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[skill-compass] This DSH client does not expose compatible slots; panel registration skipped.')
+        }
+        return
+      }
+      try {
+        slots.inject('sidebar.panellist', () => {
+          try {
+            return slots.register({
+              name: 'sidebar.panellist',
+              id: PANEL_ID,
+              order: 4,
+              label: () => getNavLabel(),
+            }, PanelIcon)
+          } catch (error) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[skill-compass] Could not register sidebar entry:', error)
+            }
+            return () => {}
+          }
+        })
+        slots.inject('main', () => {
+          try {
+            return slots.register({ name: 'main', key: PANEL_ID }, SkillPanel)
+          } catch (error) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[skill-compass] Could not register main panel:', error)
+            }
+            return () => {}
+          }
+        })
+      } catch (error) {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[skill-compass] Composable slot registration API is unavailable:', error)
+        }
+      }
     }
 
     const CSS = `
@@ -809,7 +837,9 @@ window.__ModuleLoader__.load({
   place-items: center;
   border-radius: 12px;
   color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-bg-layer-2);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 13%, var(--dsw-alias-bg-layer-1));
+  border: 1px solid var(--dsw-alias-border-l1);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, var(--dsw-alias-border-l1));
 }
 .ssb-heading-text { min-width: 0; }
@@ -889,6 +919,7 @@ window.__ModuleLoader__.load({
 }
 .ssb-search:focus-within {
   border-color: var(--dsw-alias-brand-primary);
+  box-shadow: 0 0 0 3px rgba(127, 127, 127, 0.22);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
 }
 .ssb-search input {
@@ -998,7 +1029,9 @@ window.__ModuleLoader__.load({
   margin-bottom: 12px;
   padding: 10px 12px;
   border-radius: 11px;
+  border: 1px solid var(--dsw-alias-border-l1);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-1);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-state-error-primary);
   font-size: 12.5px;
@@ -1016,12 +1049,14 @@ window.__ModuleLoader__.load({
   color: inherit;
   cursor: pointer;
 }
-.ssb-notice-close:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
+.ssb-notice-close:hover { background: var(--dsw-alias-bg-layer-2); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
 .ssb-translation-note {
   margin: 0 0 12px;
   padding: 8px 11px;
   border-radius: 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-1);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-secondary);
   font-size: 12.5px;
@@ -1037,6 +1072,7 @@ window.__ModuleLoader__.load({
 }
 .ssb-bundle:hover {
   border-color: var(--dsw-alias-border-l2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.06);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
 }
 .ssb-bundle[data-open='true'] {
@@ -1083,7 +1119,9 @@ window.__ModuleLoader__.load({
   place-items: center;
   margin-top: 1px;
   border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-2);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-brand-primary);
 }
@@ -1138,10 +1176,12 @@ window.__ModuleLoader__.load({
 }
 .ssb-card:hover {
   border-color: var(--dsw-alias-border-l2);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.06);
   box-shadow: 0 5px 14px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
 }
 .ssb-card[data-enabled='false'] {
   border-style: dashed;
+  background: var(--dsw-alias-bg-layer-2);
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 78%, var(--dsw-alias-bg-base));
 }
 .ssb-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -1154,7 +1194,9 @@ window.__ModuleLoader__.load({
   place-items: center;
   margin-top: 1px;
   border-radius: 7px;
+  border: 1px solid var(--dsw-alias-border-l1);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, var(--dsw-alias-border-l1));
+  background: var(--dsw-alias-bg-layer-2);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 9%, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-brand-primary);
 }
@@ -1189,6 +1231,7 @@ window.__ModuleLoader__.load({
 }
 .ssb-switch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
 .ssb-switch[aria-checked='mixed'] {
+  background: var(--dsw-alias-label-secondary);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 48%, var(--dsw-alias-label-secondary));
 }
 .ssb-switch[aria-disabled='true'] { cursor: wait; opacity: 0.56; }
@@ -1198,6 +1241,7 @@ window.__ModuleLoader__.load({
   height: 18px;
   border-radius: 50%;
   background: var(--dsw-alias-bg-base);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
   transition: transform 140ms ease;
 }

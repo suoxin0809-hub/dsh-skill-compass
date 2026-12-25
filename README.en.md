@@ -38,9 +38,16 @@ Or use **Plugins → Add plugin** in DSH and choose this directory or the prebui
 
 ### Requirements
 
-- DSH `^0.3.0-rc.4` with the Web or Desktop interface.
+- DSH with the Web or Desktop interface. No DSH version range is pinned: DSH 0.3.x is verified, and runtime adapters handle API differences in older and future versions.
 - The first translation of uncached content needs access to `edge.microsoft.com` / `translate.googleapis.com`. If the host provides the `translator` service, it is used first.
 - No third-party npm dependencies and no build step.
+
+## Version and runtime compatibility
+
+- **Past and future DSH versions**: `package.json` sets no `engines.dsh` lower or upper bound, so it does not block installation on older or future DSH builds. The only hard dependency is the Web HTTP host. `skills`, `agents`, `workingDirectory`, and `translator` are optional capabilities resolved at runtime, with graceful fallbacks: older list-only skill registries work without `snapshot()`; when no skill service exists, the plugin reads user skill directories directly; alternate Web route registration shapes and a Node `server` event fallback are attempted; missing or future client slot APIs are skipped safely instead of crashing the host.
+- **Host runtime**: targets Node.js `>=16` (the runtime bundled with DSH) with no third-party dependencies. It does not require global `fetch`, `AbortSignal.timeout()`, or `AbortSignal.any()`; when absent, it uses `node:http(s)` and `AbortController` fallbacks.
+- **Front-end runtime**: uses ES2018 syntax and long-stable React 16.8+ hooks; targets Chromium/Edge 84+, Firefox 78+, and Safari 14.1+. Modern CSS such as `color-mix()` always has a plain-color or standard-shadow fallback, and `ResizeObserver` is capability-checked. This covers the large majority of supported desktop browsers and Electron WebViews (well above 75% of common devices).
+- **Verified through**: the live DSH 0.3.0-rc.4 interface, plus regressions with a simulated list-only skill registry, hosts missing `agents`/`workingDirectory`/`logger`, a Node environment without global `fetch`, and the legacy HTTP server event model.
 
 ## Usage
 
@@ -86,6 +93,7 @@ Grouping and topic classification are derived dynamically from skill source, fro
 | `index.js` | Host plugin: skill filtering, dynamic grouping, localization, translation cache, HTTP API |
 | `catalog-engine.js` | Automatic summaries, frontmatter reader, source grouping, topic classification |
 | `translation.js` | Batch translation, placeholder protection, Microsoft/Google anonymous endpoints, cache |
+| `runtime-compat.js` | Node 16+ compatibility: timeout/abort signal composition and HTTP(S) JSON fallback without global fetch |
 | `ui-i18n.js` | Built-in Chinese/English interface copy and language helpers |
 | `client.js` | Browser React panel (does not use private Harness Client modules) |
 
