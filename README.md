@@ -1,3 +1,5 @@
+[EN](README.en.md) | **中文**
+
 # Skill Compass · 技能管理
 
 **Automatic skill discovery, analysis, bundle grouping, localization and switches for DeepSeek Harness.**
