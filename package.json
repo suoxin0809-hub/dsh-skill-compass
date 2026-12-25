@@ -1,0 +1,57 @@
+{
+  "name": "dsh-skill-compass",
+  "version": "1.0.0",
+  "description": "Automatic skill catalog for DeepSeek Harness: discover and analyze installed skills, group them by source bundle, summarize key points, localize the UI and content to the computer language, and switch individual skills or whole bundles.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "icon": "assets/icon.png",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/icon.svg",
+    "./icon.png": "./assets/icon.png",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "catalog-engine.js",
+    "translation.js",
+    "ui-i18n.js",
+    "catalog-zh.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "assets/icon.svg",
+    "assets/icon.png",
+    "assets/icon-180.png",
+    "docs",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "skill-manager",
+    "skills",
+    "i18n",
+    "translation",
+    "catalog"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}
