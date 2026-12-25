@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Skill compass",
+    "description": "Automatically discovers, reads and analyzes installed skills, groups them by source bundle and topic, shows summaries and key points in the left sidebar, and switches individual skills or whole bundles on or off. UI and skill text follow the computer language: Chinese and English are built in, other languages are translated and cached; translation sends text to Bing or Google anonymous endpoints. Disabled skills are skipped by future model catalogs, the skill tool and /name invocation."
+  }
+}
