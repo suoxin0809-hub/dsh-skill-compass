@@ -1,7 +1,6 @@
 /** Automatic skill analysis, bundle grouping, and section classification. */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { GROUPS as SEED_GROUPS } from './catalog-zh.js'
 
 export const SECTION_DEFS = [
   { id: 'design-writing', title: 'Design, writing & voice', zh: '设计、写作与语气' },
@@ -20,7 +19,7 @@ const SECTION_BY_ID = new Map(SECTION_DEFS.map(section => [section.id, section])
 const SECTION_RULES = [
   {
     id: 'design-writing',
-    tokens: ['guizang', 'ppt', 'slide', 'slides', 'presentation', 'social card', 'typography', 'layout',
+    tokens: ['ppt', 'slide', 'slides', 'presentation', 'social card', 'typography', 'layout',
       '排版', '图文', '卡片', '润色', '语气', '讲稿', '文案', '写作', 'voice', 'humanizer', 'web page', 'html', '小红书'],
   },
   {
@@ -393,14 +392,4 @@ export function classifySection(skill) {
 
 export function sectionDefinition(id) {
   return SECTION_BY_ID.get(id) || SECTION_BY_ID.get('general')
-}
-
-export function seedGroupForNames(names) {
-  const signature = [...names].sort().join('|')
-  for (const group of SEED_GROUPS) {
-    const groupNames = group.sections.flatMap(section => section.names)
-    if (groupNames.length !== names.length) continue
-    if ([...groupNames].sort().join('|') === signature) return group
-  }
-  return null
 }

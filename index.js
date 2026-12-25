@@ -6,10 +6,9 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { GROUPS as SEED_GROUPS, SKILL_ZH } from './catalog-zh.js'
 import {
   SECTION_DEFS, classifySection, deriveBundle, humanizeIdentifier, parseSkillFrontmatter,
-  sectionDefinition, seedGroupForNames, slugHash, summarizeSkill,
+  sectionDefinition, slugHash, summarizeSkill,
 } from './catalog-engine.js'
 import { UI_EN, UI_ZH, isEnglish, isMostlyChinese, isMostlyEnglish, isZhHans, normalizeLocaleTag } from './ui-i18n.js'
 import { TranslationCache, translateRaw } from './translation.js'
@@ -428,26 +427,15 @@ export function apply(ctx) {
       groupMap.get(skill.bundle.key).members.push(skill)
     }
 
-    const seedIndex = new Map(SEED_GROUPS.map((group, index) => [group.id, index]))
     const groups = [...groupMap.values()].map(group => {
       const sortedMembers = group.members.slice().sort((a, b) => a.name.localeCompare(b.name))
-      const names = sortedMembers.map(skill => skill.name)
-      const manualGroup = seedGroupForNames(names)
-      const manualSections = new Map()
-      if (manualGroup) {
-        for (const section of manualGroup.sections) {
-          for (const name of section.names) manualSections.set(name, section.id)
-        }
-      }
       for (const skill of sortedMembers) {
-        skill.manualSectionId = manualSections.get(skill.name) || skill.autoSection
         skill.groupId = `g-${slugHash(group.key)}`
       }
       return {
         id: `g-${slugHash(group.key)}`,
         key: group.key,
         bundle: group.bundle,
-        manualGroup,
         baseTitle: group.bundle.baseTitle || sortedMembers[0]?.baseTitle || humanizeIdentifier(group.key),
         baseSubtitle: group.bundle.subtitle || '',
         baseDescription: group.bundle.description || '',
@@ -458,9 +446,6 @@ export function apply(ctx) {
 
     const typeOrder = { builtin: 0, plugin: 1, collection: 2, project: 3, author: 4, standalone: 5 }
     groups.sort((a, b) => {
-      if (a.manualGroup && b.manualGroup) return (seedIndex.get(a.manualGroup.id) ?? 999) - (seedIndex.get(b.manualGroup.id) ?? 999)
-      if (a.manualGroup) return -1
-      if (b.manualGroup) return 1
       const typeDiff = (typeOrder[a.bundle.type] ?? 9) - (typeOrder[b.bundle.type] ?? 9)
       return typeDiff !== 0 ? typeDiff : String(a.baseTitle).localeCompare(String(b.baseTitle))
     })
@@ -494,39 +479,15 @@ export function apply(ctx) {
 
     const skillPreviews = new Map()
     for (const skill of model.skills) {
-      const manual = zhHans ? SKILL_ZH[skill.name] : null
-      if (manual && manual.title && manual.description && Array.isArray(manual.points) && manual.points.length > 0) {
-        skillPreviews.set(skill.name, {
-          title: manual.title,
-          description: manual.description,
-          keyPoints: manual.points,
-          manual: true,
-        })
-      } else {
-        skillPreviews.set(skill.name, {
-          title: want(skill.baseTitle),
-          description: want(skill.baseDescription),
-          keyPoints: skill.baseKeyPoints.map(want),
-          manual: false,
-        })
-      }
+      skillPreviews.set(skill.name, {
+        title: want(skill.baseTitle),
+        description: want(skill.baseDescription),
+        keyPoints: skill.baseKeyPoints.map(want),
+      })
     }
 
     const groupPreviews = new Map()
     for (const group of model.groups) {
-      const manual = zhHans ? group.manualGroup : null
-      if (manual) {
-        groupPreviews.set(group.id, {
-          title: manual.title,
-          subtitle: manual.subtitle,
-          description: manual.description,
-          icon: manual.icon || group.icon,
-          sections: manual.sections.map(section => ({ id: section.id, title: section.title })),
-          manual: true,
-        })
-        continue
-      }
-
       const usedSectionIds = [...new Set(group.members.map(skill => skill.autoSection))]
       const sortedSectionIds = SECTION_DEFS.map(section => section.id).filter(id => usedSectionIds.includes(id))
       let meta
@@ -542,7 +503,6 @@ export function apply(ctx) {
           description: meta.description,
           icon: meta.icon,
           sections: sortedSectionIds.map(id => ({ id, title: sectionDefinition(id).zh })),
-          manual: false,
         })
       } else {
         const standalone = group.bundle.type === 'standalone'
@@ -555,7 +515,6 @@ export function apply(ctx) {
           description: want(group.baseDescription),
           icon: group.icon,
           sections: sortedSectionIds.map(id => ({ id, title: want(sectionDefinition(id).title) })),
-          manual: false,
         })
       }
     }
@@ -577,8 +536,6 @@ export function apply(ctx) {
 
     const skills = model.skills.map(skill => {
       const preview = skillPreviews.get(skill.name)
-      const groupPreview = groupPreviews.get(skill.groupId)
-      const useManual = Boolean(groupPreview?.manual && preview?.manual)
       return {
         name: skill.name,
         title: tr(preview.title),
@@ -587,8 +544,8 @@ export function apply(ctx) {
         keyPoints: preview.keyPoints.map(tr),
         keyPointsOriginal: skill.baseKeyPoints,
         group: skill.groupId,
-        section: useManual ? skill.manualSectionId : skill.autoSection,
-        localized: Boolean(preview.manual),
+        section: skill.autoSection,
+        localized: false,
         source: skill.source,
         provider: skill.provider,
         enabled: !disabled.has(skill.name),

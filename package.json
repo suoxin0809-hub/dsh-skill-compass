@@ -28,7 +28,6 @@
     "catalog-engine.js",
     "translation.js",
     "ui-i18n.js",
-    "catalog-zh.js",
     "cordis.patch.yml",
     "locale/*.json",
     "assets/icon.svg",
